@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  merge_group:
+
+permissions: {}
+
+jobs:
+  ci:
+    name: CI
+    runs-on: ubuntu-latest
+    steps:
+      # This check intentionally fails in repositories created from this template.
+      # Replace this step with your project's CI checks and keep the job name `CI`.
+      - name: Require project-specific CI outside the template
+        run: |
+          if [ "$GITHUB_REPOSITORY" != 'Hemocode-Containment/shared-ci-template' ]; then
+            echo '::error::Replace the template check with your project CI checks. Keep the job name CI.'
+            exit 1
+          fi
