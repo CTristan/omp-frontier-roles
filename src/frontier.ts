@@ -31,7 +31,7 @@ function readLimit(env: Readonly<Record<string, string | undefined>>, key: strin
   return value;
 }
 
-/** Parse preview limits from environment variables; absent settings leave the frontier unbounded. */
+/** Parse frontier limits from environment variables; absent settings leave the frontier unbounded. */
 export function readPreviewPolicy(env: Readonly<Record<string, string | undefined>>): PreviewPolicy {
   const maxPrice: Partial<Record<Role, number>> = {};
   for (const role of ROLES) {

@@ -2,7 +2,7 @@
   "name": "omp-frontier-roles",
   "version": "0.1.0",
   "private": true,
-  "description": "Read-only OMP model role frontier preview",
+  "description": "OMP frontier role preview and opt-in session assignments",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -10,6 +10,7 @@
   },
   "scripts": {
     "check": "node --check src/index.ts && node --check src/frontier.ts",
-    "test": "node --test test/frontier.test.ts"
+    "test": "node --test test/frontier.test.ts",
+    "test:integration": "node --test test/omp.integration.test.ts"
   }
 }
