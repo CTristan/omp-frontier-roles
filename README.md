@@ -1,8 +1,14 @@
 # OMP Frontier Roles
 
-Preview the cost and intelligence trade-offs for `@smol`, `@default`, `@slow`, and `@plan` using OMP's model picker. The preview never applies role overrides, writes settings, or probes quota.
+OMP Frontier Roles is designed to assign models to unset `@smol`, `@default`, `@slow`, and `@plan` roles based on their position on the price–intelligence frontier, using OMP's built-in model catalog. The current extension is preview-only; automatic assignment is not implemented yet.
 
-## Preview roles
+## Planned role assignment
+
+When enabled, the plugin will compare eligible routes at session startup. It will pick `@smol` for throughput within a price ceiling and above an intelligence floor, and pick `@default`, `@slow`, and `@plan` for intelligence within their respective price ceilings.
+
+Assignments will apply only to the current session. Explicit role settings take precedence, and roles with no qualifying route keep OMP's native choice. The plugin will not write settings or manage quota. See [issue #3](../../issues/3) for the implementation plan.
+
+## Preview roles today
 
 From this checkout, launch OMP with the extension explicitly loaded:
 
