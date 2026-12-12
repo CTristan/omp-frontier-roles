@@ -10,9 +10,31 @@ From this checkout, launch OMP with the extension explicitly loaded:
 omp --extension ./src/index.ts
 ```
 
-In the OMP session, run `/frontier-roles preview`. For each role, the command reports whether the role is explicitly configured or left to OMP's native resolution. It also lists eligible points from the model picker's `All` chart, filtering for role eligibility before computing the Pareto frontier. Lower list price and higher intelligence are better; exact ties stay in the results. Speed is descriptive and does not affect eligibility or the frontier.
+In the OMP session, run `/frontier-roles preview`. For each role, the command shows the explicit setting, OMP's native pick, and the route the frontier policy would choose. It explains the choice or why no route qualifies. The preview reports whether OMP's usage-aware fallback is enabled, but does not change settings or check quota.
 
-The chart uses list prices, not your effective subscription cost, discounts, or remaining quota. Models without cost or intelligence data on the chart cannot appear in the preview. The extension targets OMP `19.5.1` and uses internal model picker APIs, so other OMP versions may be incompatible.
+The policy filters the built-in model catalog for role eligibility before computing each price–intelligence frontier. Exact frontier ties stay in the results. The policy then applies the role's limits and ranks the remaining candidates:
+
+| Role | Ranking, in order |
+| --- | --- |
+| `@smol` | Higher throughput, lower price, higher intelligence |
+| `@default` | Higher intelligence, higher throughput, lower price |
+| `@slow`, `@plan` | Higher intelligence, lower price, higher throughput |
+
+Throughput is output tokens per second, not task latency. Unknown throughput ranks after measured throughput when the policy compares speed. A stable route selector order breaks remaining ties.
+
+### Preview policy settings
+
+Set these environment variables before launching OMP. Limits are inclusive and must be finite, nonnegative numbers. An unset variable leaves that limit unbounded.
+
+| Variable | Limit |
+| --- | --- |
+| `OMP_FRONTIER_SMOL_MAX_PRICE` | `@smol` price ceiling in blended USD per million tokens |
+| `OMP_FRONTIER_DEFAULT_MAX_PRICE` | `@default` price ceiling in blended USD per million tokens |
+| `OMP_FRONTIER_SLOW_MAX_PRICE` | `@slow` price ceiling in blended USD per million tokens |
+| `OMP_FRONTIER_PLAN_MAX_PRICE` | `@plan` price ceiling in blended USD per million tokens |
+| `OMP_FRONTIER_SMOL_MIN_INTELLIGENCE` | `@smol` intelligence floor in the model picker's chart units |
+
+The chart uses blended list prices, not per-route billing, your effective subscription cost, discounts, or remaining quota. Models without cost or intelligence data on the chart cannot appear in the preview. The extension targets OMP `19.5.1` and uses internal model picker APIs, so other OMP versions may be incompatible.
 
 ## Local checks
 
