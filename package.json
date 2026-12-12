@@ -1,0 +1,15 @@
+{
+  "name": "omp-frontier-roles",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Read-only OMP model role frontier preview",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "check": "node --check src/index.ts && node --check src/frontier.ts",
+    "test": "node --test test/frontier.test.ts"
+  }
+}
