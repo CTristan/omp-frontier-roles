@@ -1,29 +1,49 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { eligibleFrontier, type FrontierPoint, ROLES } from "./frontier.ts";
+import type { SessionModelScope } from "@oh-my-pi/pi-coding-agent/modes/view-model/overlays/model-browser";
+import type { FrontierChart } from "@oh-my-pi/pi-coding-agent/modes/view-model/overlays/model-frontier";
+import {
+  chooseFrontierRoute,
+  eligibleFrontier,
+  type FrontierPoint,
+  type PreviewPolicy,
+  readPreviewPolicy,
+  ROLES,
+} from "./frontier.ts";
 
 const metrics = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 8, useGrouping: false });
 const speed = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1, useGrouping: false });
 
+/** Extract a diagnostic message from a policy or host failure. */
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /** Load the version-sensitive OMP internals only when the preview runs. */
 async function loadHostModules() {
-  const [chart, browser, source, resolver] = await Promise.all([
+  const [chart, browser, source, resolver, sessionSettings, modelControls] = await Promise.all([
     import("@oh-my-pi/pi-coding-agent/modes/view-model/overlays/model-frontier"),
     import("@oh-my-pi/pi-coding-agent/modes/view-model/overlays/model-browser"),
     import("@oh-my-pi/pi-coding-agent/modes/model-browser-source"),
     import("@oh-my-pi/pi-coding-agent/config/model-resolver"),
+    import("@oh-my-pi/pi-coding-agent/session/settings"),
+    import("@oh-my-pi/pi-coding-agent/session/model-controls"),
   ]);
   const { frontierChart } = chart;
   const { buildSessionModelScope } = browser;
   const { createModelBrowserSource } = source;
   const { resolveRoleChain, formatModelStringWithRouting } = resolver;
+  const { cfgRetryUsageAwareFallback } = sessionSettings;
+  const { serviceTierForModel } = modelControls;
   if (
     typeof frontierChart !== "function" ||
     typeof buildSessionModelScope !== "function" ||
     typeof createModelBrowserSource !== "function" ||
     typeof resolveRoleChain !== "function" ||
-    typeof formatModelStringWithRouting !== "function"
+    typeof formatModelStringWithRouting !== "function" ||
+    typeof cfgRetryUsageAwareFallback?.get !== "function" ||
+    typeof serviceTierForModel !== "function"
   ) {
-    throw new Error("A required model picker or resolver export is missing.");
+    throw new Error("A required model picker, resolver, or settings export is missing.");
   }
   return {
     frontierChart,
@@ -31,23 +51,33 @@ async function loadHostModules() {
     createModelBrowserSource,
     resolveRoleChain,
     formatModelStringWithRouting,
+    cfgRetryUsageAwareFallback,
+    serviceTierForModel,
   };
 }
 
-/** Register a read-only comparison of current role assignments and the All chart. */
+/** Register read-only role proposals based on OMP's All chart. */
 export default function frontierRoles(pi: ExtensionAPI): void {
   pi.registerCommand("frontier-roles", {
     description: "Preview OMP's price and intelligence frontier by role",
+    /** Compare the configured and native roles with proposals; never apply them. */
     async handler(args, ctx) {
       if (args.trim() !== "preview") {
         ctx.ui.notify("Usage: /frontier-roles preview", "info");
         return;
       }
 
+      let policy: PreviewPolicy;
+      try {
+        policy = readPreviewPolicy(process.env);
+      } catch (error) {
+        ctx.ui.notify(`Invalid frontier preview policy: ${errorMessage(error)}`, "error");
+        return;
+      }
+
       const host = await loadHostModules().catch((error: unknown) => {
-        const reason = error instanceof Error ? error.message : String(error);
         ctx.ui.notify(
-          `Frontier preview could not load the OMP model picker and resolver. This extension targets OMP 19.5.1. ${reason}`,
+          `Frontier preview could not load the OMP host modules. This extension targets OMP 19.5.1. ${errorMessage(error)}`,
           "error",
         );
         return undefined;
@@ -60,21 +90,44 @@ export default function frontierRoles(pi: ExtensionAPI): void {
         createModelBrowserSource,
         resolveRoleChain,
         formatModelStringWithRouting,
+        cfgRetryUsageAwareFallback,
+        serviceTierForModel,
       } = host;
       const settings = pi.pi.settings;
-      const source = createModelBrowserSource(settings);
-      const scope = buildSessionModelScope(source, ctx.modelRegistry, []);
-      const chart = frontierChart(scope.availableItems, source, scope.roles);
-      // The generic wire type permits anonymous points, but `frontierChart` sets an ID and label on every point.
-      const points = chart.points as readonly FrontierPoint[];
+      // Use the picker's wire-tier resolver with this session's live tiers, not the configured defaults.
+      const tiers = pi.getServiceTiers();
+      const source = createModelBrowserSource(settings, model => serviceTierForModel(settings, model, tiers));
+      const usageAwareFallback = cfgRetryUsageAwareFallback.get(settings);
       const lines = [
         "Frontier roles preview (OMP model picker: All)",
-        "Price is blended list USD/M tokens. Metrics describe folded chart points, not individual routes.",
-        "Subscription billing and quota are not checked.",
+        "Metrics describe folded chart points, not individual routes. Prices are blended list USD per million tokens, not actual route or subscription charges.",
+        `OMP usage-aware fallback (${cfgRetryUsageAwareFallback.id}): ${usageAwareFallback ? "enabled" : "disabled"}.`,
+        "This preview does not check provider quota or change settings.",
       ];
-      if (scope.error) lines.push(`Model registry: ${scope.error}`);
+      let scope: SessionModelScope | undefined;
+      let chart: FrontierChart | undefined;
+      try {
+        const loaded = buildSessionModelScope(source, ctx.modelRegistry, []);
+        if (loaded.error) lines.push(`Model registry: ${loaded.error}`);
+        if (!loaded.error || loaded.availableItems.length > 0) {
+          scope = loaded;
+          chart = frontierChart(scope.availableItems, source, scope.roles);
+        }
+      } catch (error) {
+        lines.push(`${scope ? "Model frontier chart" : "Model registry"} unavailable: ${errorMessage(error)}`);
+      }
 
       for (const role of ROLES) {
+        const explicit = settings.getModelRole(role);
+        lines.push("", `@${role}`, `  Explicit setting: ${explicit ?? "(unset)"}`);
+        if (!scope) {
+          lines.push(
+            "  Native effective model: (unavailable)",
+            "  Proposed route: (none) — model registry unavailable.",
+          );
+          continue;
+        }
+
         const roleInfo = source.getRoleInfo(role);
         const selectors = new Set<string>();
         const pool: (typeof scope.availableItems)[number]["model"][] = [];
@@ -84,26 +137,30 @@ export default function frontierRoles(pi: ExtensionAPI): void {
           pool.push(row.model);
         }
 
-        const explicit = settings.getModelRole(role);
         const native = resolveRoleChain(role, settings, pool)[0];
-        const candidates = eligibleFrontier(points, chart.routes, selector => selectors.has(selector));
-        lines.push(
-          "",
-          `@${role}`,
-          `  Explicit setting: ${explicit === undefined ? "(unset)" : explicit}`,
-          `  Native effective model: ${native ? formatModelStringWithRouting(native.model) : "(unresolved)"}`,
-        );
-        if (!candidates.length) {
-          lines.push("  No eligible frontier candidates.");
+        lines.push(`  Native effective model: ${native ? formatModelStringWithRouting(native.model) : "(unresolved)"}`);
+        if (!chart) {
+          lines.push("  Proposed route: (none) — model frontier chart unavailable.");
           continue;
         }
-        lines.push("  Eligible frontier candidates:");
-        for (const { point, routes } of candidates) {
-          const throughput = point.size == null ? "" : ` · ${speed.format(point.size)} t/s`;
-          lines.push(
-            `  - ${point.label}: $${metrics.format(point.x)}/M · Int ${metrics.format(point.y)}${throughput}`,
-            `    Eligible routes: ${routes.join(", ")}`,
-          );
+
+        // The wire type permits anonymous points, but the host chart always sets an ID and label.
+        const points = chart.points as readonly FrontierPoint[];
+        const candidates = eligibleFrontier(points, chart.routes, selector => selectors.has(selector));
+        const proposal = chooseFrontierRoute(role, candidates, policy);
+        lines.push(
+          `  Proposed route: ${proposal.kind === "pick" ? proposal.route : "(none)"}`,
+          `  Reason: ${proposal.reason}`,
+        );
+        if (candidates.length > 0) {
+          lines.push("  Eligible frontier candidates (before policy limits):");
+          for (const { point, routes } of candidates) {
+            const throughput = point.size == null ? "unknown" : `${speed.format(point.size)} tokens per second`;
+            lines.push(
+              `  - ${point.label}: $${metrics.format(point.x)}/M · Intelligence ${metrics.format(point.y)} · Throughput: ${throughput}`,
+              `    Eligible routes: ${routes.join(", ")}`,
+            );
+          }
         }
       }
       ctx.ui.notify(lines.join("\n"), "info");
