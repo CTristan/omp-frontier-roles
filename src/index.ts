@@ -20,13 +20,14 @@ function errorMessage(error: unknown): string {
 
 /** Load the version-sensitive OMP internals only when the preview runs. */
 async function loadHostModules() {
-  const [chart, browser, source, resolver, sessionSettings, modelControls] = await Promise.all([
+  const [chart, browser, source, resolver, sessionSettings, modelControls, visionGuard] = await Promise.all([
     import("@oh-my-pi/pi-coding-agent/modes/view-model/overlays/model-frontier"),
     import("@oh-my-pi/pi-coding-agent/modes/view-model/overlays/model-browser"),
     import("@oh-my-pi/pi-coding-agent/modes/model-browser-source"),
     import("@oh-my-pi/pi-coding-agent/config/model-resolver"),
     import("@oh-my-pi/pi-coding-agent/session/settings"),
     import("@oh-my-pi/pi-coding-agent/session/model-controls"),
+    import("@oh-my-pi/pi-ai/providers/vision-guard"),
   ]);
   const { frontierChart } = chart;
   const { buildSessionModelScope } = browser;
@@ -34,6 +35,7 @@ async function loadHostModules() {
   const { resolveRoleChain, formatModelStringWithRouting } = resolver;
   const { cfgRetryUsageAwareFallback } = sessionSettings;
   const { serviceTierForModel } = modelControls;
+  const { sendsImageInputOnWire } = visionGuard;
   if (
     typeof frontierChart !== "function" ||
     typeof buildSessionModelScope !== "function" ||
@@ -41,9 +43,10 @@ async function loadHostModules() {
     typeof resolveRoleChain !== "function" ||
     typeof formatModelStringWithRouting !== "function" ||
     typeof cfgRetryUsageAwareFallback?.get !== "function" ||
-    typeof serviceTierForModel !== "function"
+    typeof serviceTierForModel !== "function" ||
+    typeof sendsImageInputOnWire !== "function"
   ) {
-    throw new Error("A required model picker, resolver, or settings export is missing.");
+    throw new Error("A required model picker, resolver, settings, or vision capability export is missing.");
   }
   return {
     frontierChart,
@@ -53,6 +56,7 @@ async function loadHostModules() {
     formatModelStringWithRouting,
     cfgRetryUsageAwareFallback,
     serviceTierForModel,
+    sendsImageInputOnWire,
   };
 }
 
@@ -92,6 +96,7 @@ export default function frontierRoles(pi: ExtensionAPI): void {
         formatModelStringWithRouting,
         cfgRetryUsageAwareFallback,
         serviceTierForModel,
+        sendsImageInputOnWire,
       } = host;
       const settings = pi.pi.settings;
       // Use the picker's wire-tier resolver with this session's live tiers, not the configured defaults.
@@ -102,6 +107,7 @@ export default function frontierRoles(pi: ExtensionAPI): void {
         "Frontier roles preview (OMP model picker: All)",
         "Metrics describe folded chart points, not individual routes. Prices are blended list USD per million tokens, not actual route or subscription charges.",
         `OMP usage-aware fallback (${cfgRetryUsageAwareFallback.id}): ${usageAwareFallback ? "enabled" : "disabled"}.`,
+        "Native effective models use generic OMP role resolution. @vision proposals require routes that can send images.",
         "This preview does not check provider quota or change settings.",
       ];
       let scope: SessionModelScope | undefined;
@@ -133,8 +139,10 @@ export default function frontierRoles(pi: ExtensionAPI): void {
         const pool: (typeof scope.availableItems)[number]["model"][] = [];
         for (const row of scope.availableItems) {
           if (!roleInfo.accepts(row.model)) continue;
-          selectors.add(row.selector);
           pool.push(row.model);
+          if (chart?.points.length && (role !== "vision" || sendsImageInputOnWire(row.model))) {
+            selectors.add(row.selector);
+          }
         }
 
         const native = resolveRoleChain(role, settings, pool)[0];

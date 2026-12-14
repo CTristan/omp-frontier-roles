@@ -66,15 +66,31 @@ test("parses independent inclusive limits from the preview environment", () => {
     OMP_FRONTIER_SMOL_MAX_PRICE: " 2 ",
     OMP_FRONTIER_DEFAULT_MAX_PRICE: "4e0",
     OMP_FRONTIER_SLOW_MAX_PRICE: "3.0",
+    OMP_FRONTIER_VISION_MAX_PRICE: "2",
     OMP_FRONTIER_PLAN_MAX_PRICE: "0",
+    OMP_FRONTIER_COMMIT_MAX_PRICE: "1",
+    OMP_FRONTIER_TINY_MAX_PRICE: "2",
+    OMP_FRONTIER_MEMORY_MAX_PRICE: "2",
+    OMP_FRONTIER_TASK_MAX_PRICE: "1",
+    OMP_FRONTIER_ADVISOR_MAX_PRICE: "3",
+    OMP_FRONTIER_WIDGET_MAX_PRICE: "0",
     OMP_FRONTIER_SMOL_MIN_INTELLIGENCE: "50",
   });
   const candidates = frontier(point("cheap", 1, 40, 100), point("boundary", 2, 50, 20), point("smart", 4, 60, 80));
   const picks = ROLES.map((role) => chooseFrontierRoute(role, candidates, policy));
-  assert.deepEqual(picks.map((pick) => pick.kind === "pick" ? pick.route : pick.kind), ["boundary", "smart", "boundary", "empty"]);
-  assert.match(picks[0]!.reason, /Only qualifying route.*price ceiling: 2 USD\/M.*Intelligence floor: 50/);
-  assert.match(picks[1]!.reason, /Higher intelligence than boundary \(60 vs 50\).*price ceiling: 4 USD\/M/);
-  assert.match(picks[3]!.reason, /price ceiling.*0 USD\/M/);
+  assert.deepEqual(ROLES.map((role, index) => {
+    const pick = picks[index]!;
+    return [role, pick.kind === "pick" ? pick.route : pick.kind];
+  }), [
+    ["default", "smart"], ["smol", "boundary"], ["slow", "boundary"], ["vision", "boundary"],
+    ["plan", "empty"], ["commit", "cheap"], ["tiny", "cheap"], ["memory", "boundary"],
+    ["task", "cheap"], ["advisor", "boundary"], ["widget", "empty"],
+  ]);
+  assert.match(picks[0]!.reason, /Higher intelligence than boundary \(60 vs 50\).*price ceiling: 4 USD\/M/);
+  assert.match(picks[1]!.reason, /Only qualifying route.*price ceiling: 2 USD\/M.*Intelligence floor: 50/);
+  assert.match(picks[4]!.reason, /price ceiling.*0 USD\/M/);
+  assert.match(picks[6]!.reason, /Higher throughput than boundary.*price ceiling: 2 USD\/M/);
+  assert.match(picks[10]!.reason, /No eligible frontier point meets the blended list price ceiling \(0 USD\/M\)/);
 });
 
 test("rejects invalid settings with their key and a way to remove the limit", () => {
@@ -87,19 +103,22 @@ test("rejects invalid settings with their key and a way to remove the limit", ()
 
 test("unset limits admit expensive or low-intelligence frontier points", () => {
   const policy = readPreviewPolicy({});
-  const candidates = frontier(point("cheap-fast", 30, 10, 200), point("expensive-smart", 80, 70, 25));
+  const candidates = frontier(point("cheapest", 30, 10, 20), point("fastest", 50, 40, 200), point("smartest", 80, 70, 25));
   const picks = ROLES.map((role) => chooseFrontierRoute(role, candidates, policy));
   assert.deepEqual(picks.map((pick) => pick.kind === "pick" ? pick.route : pick.kind),
-    ["cheap-fast", "expensive-smart", "expensive-smart", "expensive-smart"]);
-  assert.match(picks[0]!.reason, /Higher throughput than expensive-smart \(200 tokens\/s vs 25 tokens\/s\)/);
-  assert.match(picks[1]!.reason, /Higher intelligence than cheap-fast \(70 vs 10\)/);
+    ["smartest", "fastest", "smartest", "smartest", "smartest", "smartest", "fastest", "smartest", "smartest", "smartest", "cheapest"]);
+  assert.match(picks[0]!.reason, /Higher intelligence than fastest \(70 vs 40\)/);
+  assert.match(picks[1]!.reason, /Higher throughput than smartest \(200 tokens\/s vs 25 tokens\/s\)/);
+  assert.match(picks[10]!.reason, /Lower blended list price than fastest \(30 vs 50 USD\/M\)/);
 });
 
-test("smol breaks speed ties on price, not intelligence", () => {
+test("smol and tiny break speed ties on price, not intelligence", () => {
   const candidates = frontier(point("smart", 3, 60, 100), point("cheap", 1, 30, 100));
-  const pick = chooseFrontierRoute("smol", candidates, readPreviewPolicy({}));
-  assert.equal(pick.kind === "pick" && pick.route, "cheap");
-  assert.match(pick.reason, /Lower blended list price than smart \(1 vs 3 USD\/M\)/);
+  for (const role of ["smol", "tiny"] as const) {
+    const pick = chooseFrontierRoute(role, candidates, readPreviewPolicy({}));
+    assert.equal(pick.kind === "pick" && pick.route, "cheap");
+    assert.match(pick.reason, /Lower blended list price than smart \(1 vs 3 USD\/M\)/);
+  }
 });
 
 test("ranks measured speed ties on equal price and intelligence after discarding dominated points", () => {
