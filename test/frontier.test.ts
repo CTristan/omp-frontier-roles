@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chooseFrontierRoute, eligibleFrontier, readPreviewPolicy, ROLES, type FrontierCandidate, type FrontierPoint } from "../src/frontier.ts";
+import {
+  chooseFrontierRoute, eligibleFrontier, readPreviewPolicy, ROLES,
+  type FrontierCandidate, type FrontierChoice, type FrontierPoint,
+} from "../src/frontier.ts";
 
 /** Build an input chart point with an optional speed measurement. */
 function point(id: string, x: number, y: number, size?: number): FrontierPoint {
@@ -59,6 +62,42 @@ test("returns no frontier when every point has missing, empty, or rejected route
 /** Build the eligible frontier for ranking tests where each point is its own route. */
 function frontier(...points: FrontierPoint[]): readonly FrontierCandidate[] {
   return eligibleFrontier(points, new Map(points.map(({ id }) => [id, [id]])), () => true);
+}
+
+const middleRoles = ["smol", "default", "task"] as const;
+const sharedMiddle = "Shared middle (one clear break)";
+const sparseReason = "Fewer than three distinct qualifying points; using the usual role ranking.";
+const noBreakReason = "No clear break (gain per extra dollar never halves); using the usual role ranking.";
+
+/** Measure the fraction hypothesis through the existing constrained default ranking. */
+function fractionPicks(candidates: readonly FrontierCandidate[]): readonly (number | undefined)[] {
+  let top: FrontierPoint | undefined;
+  for (const { point } of candidates) {
+    if (!top || point.y > top.y || (point.y === top.y && point.x < top.x)) top = point;
+  }
+  const topPrice = top?.x;
+  if (topPrice === undefined) return [undefined, undefined];
+
+  return [8, 4].map((divisor) => {
+    const policy = readPreviewPolicy({ OMP_FRONTIER_DEFAULT_MAX_PRICE: String(topPrice / divisor) });
+    const pick = chooseFrontierRoute("default", candidates, policy);
+    return pick.kind === "pick" ? pick.point.x : undefined;
+  });
+}
+
+/** Check the selected coordinate, route, and reported change in marginal gains. */
+function assertMiddlePick(
+  pick: FrontierChoice,
+  point: FrontierPoint,
+  band: "Lower middle" | "Upper middle" | typeof sharedMiddle,
+  route = point.id,
+): void {
+  assert.equal(pick.kind === "pick" && pick.route, route, pick.reason);
+  assert.equal(pick.kind === "pick" && pick.point, point, pick.reason);
+  const prefix = `${band} at ${point.x} USD/M: intelligence gained per extra USD/M falls from `;
+  assert.ok(pick.reason.startsWith(prefix), pick.reason);
+  assert.match(pick.reason.slice(prefix.length), /^[\d.e+-]+ to [\d.e+-]+ \(at least half\)\./);
+  assert.doesNotMatch(pick.reason, /Only qualifying route/);
 }
 
 test("parses independent inclusive limits from the preview environment", () => {
@@ -176,4 +215,257 @@ test("distinguishes no eligible routes from a smol intelligence floor that canno
   assert.match(limited.reason, /within the price ceiling.*intelligence floor.*50/);
   const unaffected = chooseFrontierRoute("default", candidates, policy);
   assert.equal(unaffected.kind === "pick" && unaffected.route, "smart");
+});
+
+test("compares marginal bands with top-price fractions on the frozen Stencil samples", async (t) => {
+  const openAI = [
+    point("gpt-6-luna", 0.2, 27.9), point("gpt-6.1-terra", 2, 51.4),
+    point("gpt-6.2-sol", 4, 57.3), point("gpt-6.3-astra", 16, 64),
+  ] as const;
+  const anthropic = [
+    point("claude-haiku-5-5", 0.2, 36.5), point("claude-sonnet-5-5", 4, 54.7),
+    point("claude-opus-5-5", 8, 59.1), point("claude-fable-5-2", 16, 64.8),
+  ] as const;
+  const google = [
+    point("gemini-3.5-flash-lite", 0.85, 11.7), point("gemini-3.8-flash", 1.5, 30.7),
+    point("gemini-4-hydrogen", 3, 54.1), point("gemini-4-neon", 6, 61.5),
+  ] as const;
+  const [, terra, sol] = openAI;
+  const [, sonnet, , fable] = anthropic;
+  const [, , hydrogen, neon] = google;
+  const mixed = [...openAI, ...anthropic, ...google];
+  const outlier = point("new-top", 160, 65);
+  const openAIWithOutlier = [...openAI, outlier];
+  const mixedWithOutlier = [...mixed, outlier];
+  const anthropicWithOutlier = [...anthropic, outlier];
+
+  /** Apply the endpoint repricing without mutating the independent baseline cases. */
+  const reprice = (points: readonly FrontierPoint[]) =>
+    points.map((point) => point.x === 16 ? { ...point, x: 12 } : point);
+  const cases = [
+    ["OpenAI", openAI, terra, sol, [2, 4]],
+    ["Anthropic", anthropic, sonnet, sonnet, [0.2, 4]],
+    ["Google", google, hydrogen, hydrogen, [undefined, 1.5]],
+    ["Mixed", mixed, terra, neon, [2, 4]],
+    ["OpenAI with $12 endpoint", reprice(openAI), terra, sol, [0.2, 2]],
+    ["Mixed with $12 endpoints", reprice(mixed), terra, neon, [0.2, 3]],
+    ["OpenAI without the $2 point", openAI.filter((point) => point !== terra), sol, sol, [0.2, 4]],
+    ["Mixed without the $2 point", mixed.filter((point) => point !== terra), neon, neon, [0.2, 4]],
+    ["OpenAI with the $160 outlier", openAIWithOutlier, terra, sol, [16, 16]],
+    ["Mixed with the $160 outlier", mixedWithOutlier, terra, neon, [16, 16]],
+    ["Anthropic with the $160 outlier", anthropicWithOutlier, sonnet, fable, [16, 16]],
+    ["OpenAI after outlier removal", openAIWithOutlier.filter((point) => point !== outlier), terra, sol, [2, 4]],
+    ["Mixed after outlier removal", mixedWithOutlier.filter((point) => point !== outlier), terra, neon, [2, 4]],
+    ["Anthropic after outlier removal", anthropicWithOutlier.filter((point) => point !== outlier), sonnet, sonnet, [0.2, 4]],
+  ] as const;
+
+  const policy = readPreviewPolicy({});
+  for (const [name, points, lower, upper, fractions] of cases) {
+    await t.test(name, () => {
+      const candidates = frontier(...points);
+      for (const role of middleRoles) {
+        const band = lower === upper ? sharedMiddle : role === "smol" ? "Lower middle" : "Upper middle";
+        assertMiddlePick(chooseFrontierRoute(role, candidates, policy), role === "smol" ? lower : upper, band);
+      }
+      assert.deepEqual(fractionPicks(candidates), fractions);
+    });
+  }
+});
+
+test("uses eligible geometry rather than names, chart order, or faster points outside the band", () => {
+  const cheap = point("quartz", 0.2, 27.9, 500);
+  const lower = point("alder", 2, 51.4, 30);
+  const upper = point("meteor", 4, 57.3, 20);
+  const top = point("fern", 16, 64, 100);
+  const blocked = point("blocked", 18, 90, 600);
+  const dominated = point("dominated", 160, 50, 800);
+  const points = [top, lower, blocked, cheap, dominated, upper];
+  const routes = new Map(points.map(({ id }) => [id, [id === blocked.id ? "blocked:only" : id]]));
+  const candidates = eligibleFrontier(points, routes, (route) => route !== "blocked:only");
+  const policy = readPreviewPolicy({});
+
+  for (const role of middleRoles) {
+    const pick = chooseFrontierRoute(role, candidates, policy);
+    if (role === "smol") {
+      assertMiddlePick(pick, lower, "Lower middle");
+      assert.match(pick.reason, /falls from 13\.06 to 2\.950? \(at least half\)/);
+    } else {
+      assertMiddlePick(pick, upper, "Upper middle");
+      assert.match(pick.reason, /falls from 2\.950? to 0\.5583 \(at least half\)/);
+    }
+  }
+  assert.deepEqual(candidates.map(({ point }) => point), [top, lower, cheap, upper]);
+});
+
+test("preserves throughput and selector ties between routes at the exact break coordinate", () => {
+  const cheap = point("cheap", 1, 10, 100);
+  const known = point("z-measured", 2, 14, 40);
+  const other = point("a-measured", 2, 14, 40);
+  const unknown = point("unmeasured", 2, 14);
+  const top = point("top", 3, 16, 200);
+  const policy = readPreviewPolicy({});
+  const cases = [
+    {
+      knownRoutes: ["z:measured"], otherRoutes: [], winner: known, route: "z:measured",
+      reason: /Higher throughput than 0:unknown \(40 tokens\/s vs unknown\)/,
+    },
+    {
+      knownRoutes: ["z:measured", "a:first", "0:blocked"], otherRoutes: ["y:other", "b:next"], winner: known, route: "a:first",
+      reason: /Chart metrics tied with b:next; selector a:first comes first in lexical order/,
+    },
+    {
+      knownRoutes: ["z:measured", "a:first"], otherRoutes: ["a:first"], winner: other, route: "a:first",
+    },
+  ];
+
+  for (const { knownRoutes, otherRoutes, winner, route, reason } of cases) {
+    const points = [cheap, unknown, known, other, top];
+    const entries = [
+      [cheap.id, [cheap.id]], [unknown.id, ["0:unknown"]], [known.id, knownRoutes],
+      [other.id, otherRoutes], [top.id, [top.id]],
+    ] as const;
+    for (const reverse of [false, true]) {
+      const routes = new Map(entries.map(([id, selectors]) => [id, reverse ? selectors.toReversed() : selectors]));
+      const candidates = eligibleFrontier(reverse ? points.toReversed() : points, routes, (route) => route !== "0:blocked");
+      for (const role of middleRoles) {
+        const pick = chooseFrontierRoute(role, candidates, policy);
+        assertMiddlePick(pick, winner, sharedMiddle, route);
+        if (reason) assert.match(pick.reason, reason);
+      }
+    }
+  }
+});
+
+test("ignores malformed coordinates before dominance but keeps explicit zero", () => {
+  const unusable = [
+    { id: "missing-price", label: "missing-price", y: 100 },
+    { id: "missing-score", label: "missing-score", x: 0 },
+    ...[null, NaN, Infinity, -Infinity, "1"].flatMap((value, index) => [
+      { ...point(`bad-price-${index}`, 0, 100, 1_000), x: value },
+      { ...point(`bad-score-${index}`, 0, 0, 1_000), y: value },
+    ]),
+    point("negative-price", -1, 100, 1_000),
+  ] as unknown as FrontierPoint[];
+  const free = point("free", 0, 0);
+  const middle = point("middle", 1, 4);
+  const top = point("top", 2, 6);
+  const candidates = frontier(top, ...unusable, middle, free);
+  assert.deepEqual(candidates.map(({ point }) => point), [top, middle, free]);
+
+  assertMiddlePick(chooseFrontierRoute("default", candidates, readPreviewPolicy({})), middle, sharedMiddle);
+  const freePick = chooseFrontierRoute("smol", candidates, readPreviewPolicy({ OMP_FRONTIER_SMOL_MAX_PRICE: "0" }));
+  assert.equal(freePick.kind === "pick" && freePick.route, free.id);
+  assert.match(freePick.reason, /Blended list price ceiling: 0 USD\/M/);
+
+  assert.deepEqual(chooseFrontierRoute("default", frontier(...unusable), readPreviewPolicy({})), {
+    kind: "empty", reason: "No chart points with price and intelligence have an eligible route.",
+  });
+});
+
+test("uses the usual rankings when there are only one or two distinct qualifying coordinates", () => {
+  const fast = point("fast", 1, 10, 40);
+  const slow = point("slow", 1, 10, 20);
+  const top = point("top", 3, 16, 5);
+  const policy = readPreviewPolicy({});
+  const cases = [
+    [frontier(fast, slow), fast],
+    [frontier(top, slow, fast), top],
+  ] as const;
+
+  for (const [candidates, upper] of cases) {
+    for (const role of middleRoles) {
+      const expected = role === "smol" ? fast : upper;
+      const pick = chooseFrontierRoute(role, candidates, policy);
+      assert.equal(pick.kind === "pick" && pick.route, expected.id);
+      assert.ok(pick.reason.startsWith(sparseReason), pick.reason);
+      assert.match(pick.reason, expected === fast ? /Higher throughput than slow/ : /Higher intelligence than fast/);
+    }
+  }
+});
+
+test("uses the usual rankings on a constant-return frontier even when both fractions are filled", () => {
+  const candidates = frontier(point("cheap", 0.5, 11, 20), point("fast", 1, 12, 100), point("near", 2, 14, 50), point("top", 8, 26, 10));
+  const policy = readPreviewPolicy({});
+  assert.deepEqual(fractionPicks(candidates), [1, 2]);
+  for (const role of middleRoles) {
+    const pick = chooseFrontierRoute(role, candidates, policy);
+    assert.equal(pick.kind === "pick" && pick.route, role === "smol" ? "fast" : "top");
+    assert.ok(pick.reason.startsWith(noBreakReason), pick.reason);
+    assert.match(pick.reason, role === "smol" ? /Higher throughput than near/ : /Higher intelligence than near/);
+  }
+});
+
+test("requires positive finite slopes and an inclusive halving before display rounding", () => {
+  const cheap = point("cheap", 1, 10, 100);
+  const middle = point("middle", 2, 14);
+  const exact = frontier(cheap, middle, point("top", 3, 16));
+  const policy = readPreviewPolicy({});
+  for (const role of middleRoles) {
+    const pick = chooseFrontierRoute(role, exact, policy);
+    assertMiddlePick(pick, middle, sharedMiddle);
+    assert.match(pick.reason, /falls from 4(?:\.000)? to 2(?:\.000)? \(at least half\)/);
+  }
+
+  const noBreaks = [
+    frontier(cheap, middle, point("top", 3, 16.01)),
+    frontier(cheap, middle, point("top", 3, 16.0001)),
+    frontier(point("cheap", 0, 0, 100), point("middle", Number.MIN_VALUE, 1), point("top", 1, 2)),
+    frontier(point("cheap", 0, 0, 100), point("middle", 1, 1), point("top", Number.MAX_VALUE, 1 + Number.EPSILON)),
+  ];
+  for (const candidates of noBreaks) {
+    for (const role of middleRoles) {
+      const pick = chooseFrontierRoute(role, candidates, policy);
+      assert.equal(pick.kind === "pick" && pick.route, role === "smol" ? cheap.id : "top");
+      assert.ok(pick.reason.startsWith(noBreakReason), pick.reason);
+    }
+  }
+});
+
+test("applies the smol floor before bands and only bypasses bands for roles with a ceiling", () => {
+  const cheap = point("cheap", 0.2, 27.9, 200);
+  const lower = point("lower", 2, 51.4, 30);
+  const upper = point("upper", 4, 57.3, 20);
+  const top = point("top", 16, 64, 100);
+  const candidates = frontier(cheap, lower, upper, top);
+
+  const inclusiveFloor = readPreviewPolicy({ OMP_FRONTIER_SMOL_MIN_INTELLIGENCE: "51.4" });
+  const floorPick = chooseFrontierRoute("smol", candidates, inclusiveFloor);
+  assertMiddlePick(floorPick, upper, sharedMiddle);
+  assert.match(floorPick.reason, /Intelligence floor: 51\.4\.$/);
+  const impossibleFloor = readPreviewPolicy({ OMP_FRONTIER_SMOL_MIN_INTELLIGENCE: "65" });
+  assert.deepEqual(chooseFrontierRoute("smol", candidates, impossibleFloor), {
+    kind: "empty", reason: "No eligible frontier point meets the intelligence floor (65).",
+  });
+
+  for (const role of ROLES) {
+    if (role === "smol") continue;
+    const pick = chooseFrontierRoute(role, candidates, impossibleFloor);
+    if (role === "default" || role === "task") {
+      assertMiddlePick(pick, upper, "Upper middle");
+    } else {
+      assert.equal(pick.kind === "pick" && pick.route, role === "tiny" || role === "widget" ? cheap.id : top.id);
+      assert.match(pick.reason, /^(Higher throughput|Lower blended list price|Higher intelligence)/);
+    }
+  }
+
+  for (const role of middleRoles) {
+    for (const ceiling of [16, 0]) {
+      const policy = readPreviewPolicy({ [`OMP_FRONTIER_${role.toUpperCase()}_MAX_PRICE`]: String(ceiling) });
+      const pick = chooseFrontierRoute(role, candidates, policy);
+      if (ceiling === 0) {
+        assert.deepEqual(pick, {
+          kind: "empty", reason: "No eligible frontier point meets the blended list price ceiling (0 USD/M).",
+        });
+      } else {
+        assert.equal(pick.kind === "pick" && pick.route, role === "smol" ? cheap.id : top.id);
+        assert.match(pick.reason, role === "smol" ? /^Higher throughput/ : /^Higher intelligence/);
+        assert.match(pick.reason, /Blended list price ceiling: 16 USD\/M\.$/);
+      }
+      for (const peer of middleRoles) {
+        if (peer === role) continue;
+        assertMiddlePick(chooseFrontierRoute(peer, candidates, policy),
+          peer === "smol" ? lower : upper, peer === "smol" ? "Lower middle" : "Upper middle");
+      }
+    }
+  }
 });
