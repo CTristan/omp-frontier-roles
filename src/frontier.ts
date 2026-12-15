@@ -1,4 +1,4 @@
-export const ROLES = ["smol", "default", "slow", "plan"] as const;
+export const ROLES = ["default", "smol", "slow", "vision", "plan", "commit", "tiny", "memory", "task", "advisor", "widget"] as const;
 export type Role = (typeof ROLES)[number];
 
 export interface FrontierPoint {
@@ -59,13 +59,24 @@ export function eligibleFrontier(
   ));
 }
 
+const throughputFirst = ["highest throughput", "lowest blended list price", "highest intelligence"] as const;
+const intelligenceThenThroughput = ["highest intelligence", "highest throughput", "lowest blended list price"] as const;
+const intelligenceThenPrice = ["highest intelligence", "lowest blended list price", "highest throughput"] as const;
+type Criterion = (typeof throughputFirst)[number];
+
 const priority = {
-  smol: ["highest throughput", "lowest blended list price", "highest intelligence"],
-  default: ["highest intelligence", "highest throughput", "lowest blended list price"],
-  slow: ["highest intelligence", "lowest blended list price", "highest throughput"],
-  plan: ["highest intelligence", "lowest blended list price", "highest throughput"],
-} as const;
-type Criterion = (typeof priority)[Role][number];
+  default: intelligenceThenThroughput,
+  smol: throughputFirst,
+  slow: intelligenceThenPrice,
+  vision: intelligenceThenPrice,
+  plan: intelligenceThenPrice,
+  commit: intelligenceThenPrice,
+  tiny: throughputFirst,
+  memory: intelligenceThenPrice,
+  task: intelligenceThenThroughput,
+  advisor: intelligenceThenPrice,
+  widget: ["lowest blended list price", "highest intelligence", "highest throughput"],
+} as const satisfies Record<Role, readonly Criterion[]>;
 
 /** Return a positive value when the first point wins on the given chart metric. */
 function compareMetric(criterion: Criterion, a: FrontierPoint, b: FrontierPoint): number {

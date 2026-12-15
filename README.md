@@ -40,17 +40,16 @@ From this checkout, launch OMP with the extension explicitly loaded:
 omp --extension ./src/index.ts
 ```
 
-In the OMP session, run `/frontier-roles preview`. The command previews only `@smol`, `@default`, `@slow`, and `@plan`. `@plan` is part of the current preview, not one of the seven required roles.
+In the OMP session, run `/frontier-roles preview` to see all 11 chat roles. The command shows the explicit setting, the model resolved by OMP's role resolver, and the proposed route for each role. It explains the choice or why no route qualifies. Individual features can apply additional fallbacks at runtime. The preview does not assign roles, change settings, or check quota.
 
-For each of the four roles, the command shows the explicit setting, OMP's native pick, and the route the frontier policy would choose. It explains the choice or why no route qualifies. The preview reports whether OMP's usage-aware fallback is enabled, but does not change settings or check quota.
-
-The policy filters the built-in model catalog for role eligibility before computing each price–intelligence frontier. Exact frontier ties stay in the results. The policy then applies the role's limits and ranks the remaining candidates:
+The policy filters routes for role eligibility before computing each price–intelligence frontier. For `@vision` proposals, the route must also be able to send image input. This extra check does not change the native role resolution shown in the preview. Exact frontier ties stay in the results. The policy then applies the role's limits and ranks the remaining candidates:
 
 | Role | Ranking, in order |
 | --- | --- |
-| `@smol` | Higher throughput, lower price, higher intelligence |
-| `@default` | Higher intelligence, higher throughput, lower price |
-| `@slow`, `@plan` | Higher intelligence, lower price, higher throughput |
+| `@default`, `@task` | Higher intelligence, higher throughput, lower price |
+| `@smol`, `@tiny` | Higher throughput, lower price, higher intelligence |
+| `@slow`, `@vision`, `@plan`, `@commit`, `@memory`, `@advisor` | Higher intelligence, lower price, higher throughput |
+| `@widget` | Lower price, higher intelligence, higher throughput |
 
 Throughput is output tokens per second, not task latency. Unknown throughput ranks after measured throughput when the policy compares speed. A stable route selector order breaks remaining ties.
 
@@ -58,13 +57,8 @@ Throughput is output tokens per second, not task latency. Unknown throughput ran
 
 Set these environment variables before launching OMP. Limits are inclusive and must be finite, nonnegative numbers. An unset variable leaves that limit unbounded.
 
-| Variable | Limit |
-| --- | --- |
-| `OMP_FRONTIER_SMOL_MAX_PRICE` | `@smol` price ceiling in blended USD per million tokens |
-| `OMP_FRONTIER_DEFAULT_MAX_PRICE` | `@default` price ceiling in blended USD per million tokens |
-| `OMP_FRONTIER_SLOW_MAX_PRICE` | `@slow` price ceiling in blended USD per million tokens |
-| `OMP_FRONTIER_PLAN_MAX_PRICE` | `@plan` price ceiling in blended USD per million tokens |
-| `OMP_FRONTIER_SMOL_MIN_INTELLIGENCE` | `@smol` intelligence floor in the model picker's chart units |
+- `OMP_FRONTIER_<ROLE>_MAX_PRICE` sets the price ceiling in blended USD per million tokens. Use the uppercase role name without `@`, for example `OMP_FRONTIER_VISION_MAX_PRICE` for `@vision`.
+- `OMP_FRONTIER_SMOL_MIN_INTELLIGENCE` sets the `@smol` intelligence floor in the model picker's chart units.
 
 The chart uses blended list prices, not per-route billing, your effective subscription cost, discounts, or remaining quota. Models without cost or intelligence data on the chart cannot appear in the preview. The extension targets OMP `19.5.1` and uses internal model picker APIs, so other OMP versions may be incompatible.
 
