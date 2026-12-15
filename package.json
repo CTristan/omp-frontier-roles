@@ -10,6 +10,6 @@
   },
   "scripts": {
     "check": "node --check src/index.ts && node --check src/frontier.ts",
-    "test": "node --test test/frontier.test.ts"
+    "test": "node --test test/frontier.test.ts test/preview.test.ts"
   }
 }

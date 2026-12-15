@@ -62,12 +62,18 @@ async function loadHostModules() {
 
 /** Register read-only role proposals based on OMP's All chart. */
 export default function frontierRoles(pi: ExtensionAPI): void {
+  registerFrontierRoles(pi, loadHostModules);
+}
+
+/** Register the preview with a lazy loader for the host's model APIs. */
+export function registerFrontierRoles(pi: ExtensionAPI, loadHost: typeof loadHostModules): void {
   pi.registerCommand("frontier-roles", {
     description: "Preview OMP's price and intelligence frontier by role",
     /** Compare the configured and native roles with proposals; never apply them. */
     async handler(args, ctx) {
-      if (args.trim() !== "preview") {
-        ctx.ui.notify("Usage: /frontier-roles preview", "info");
+      const [command, provider, extra] = args.trim().split(/\s+/);
+      if (command !== "preview" || extra !== undefined) {
+        ctx.ui.notify("Usage: /frontier-roles preview [provider-id]", "info");
         return;
       }
 
@@ -79,7 +85,7 @@ export default function frontierRoles(pi: ExtensionAPI): void {
         return;
       }
 
-      const host = await loadHostModules().catch((error: unknown) => {
+      const host = await loadHost().catch((error: unknown) => {
         ctx.ui.notify(
           `Frontier preview could not load the OMP host modules. This extension targets OMP 19.5.1. ${errorMessage(error)}`,
           "error",
@@ -103,25 +109,47 @@ export default function frontierRoles(pi: ExtensionAPI): void {
       const tiers = pi.getServiceTiers();
       const source = createModelBrowserSource(settings, model => serviceTierForModel(settings, model, tiers));
       const usageAwareFallback = cfgRetryUsageAwareFallback.get(settings);
-      const lines = [
-        "Frontier roles preview (OMP model picker: All)",
+      const lines = provider === undefined
+        ? ["Frontier roles preview (OMP model picker: All)"]
+        : [
+            `Frontier roles preview (proposals only: ${provider})`,
+            "Explicit settings and native effective models are from the current session.",
+          ];
+      lines.push(
         "Metrics describe folded chart points, not individual routes. Prices are blended list USD per million tokens, not actual route or subscription charges.",
         `OMP usage-aware fallback (${cfgRetryUsageAwareFallback.id}): ${usageAwareFallback ? "enabled" : "disabled"}.`,
         "Native effective models use generic OMP role resolution. @vision proposals require routes that can send images.",
         "This preview does not check provider quota or change settings.",
-      ];
+      );
       let scope: SessionModelScope | undefined;
       let chart: FrontierChart | undefined;
+      let providerProblem: string | undefined;
       try {
         const loaded = buildSessionModelScope(source, ctx.modelRegistry, []);
         if (loaded.error) lines.push(`Model registry: ${loaded.error}`);
         if (!loaded.error || loaded.availableItems.length > 0) {
+          const items = provider === undefined
+            ? loaded.availableItems
+            : loaded.availableItems.filter(row => row.provider === provider);
+          if (provider !== undefined && items.length === 0) {
+            if (loaded.error) {
+              providerProblem = `Cannot determine availability for provider ${provider} because the model registry reported an error.`;
+            } else if (
+              loaded.catalogModels.some(model => model.provider === provider) ||
+              ctx.modelRegistry.getDiscoveryProviderId(provider) === provider
+            ) {
+              providerProblem = `No available routes for provider ${provider}.`;
+            } else {
+              providerProblem = `Unknown provider in this session: ${provider}. Use an exact OMP provider ID.`;
+            }
+          }
           scope = loaded;
-          chart = frontierChart(scope.availableItems, source, scope.roles);
+          if (!providerProblem) chart = frontierChart(items, source, loaded.roles);
         }
       } catch (error) {
         lines.push(`${scope ? "Model frontier chart" : "Model registry"} unavailable: ${errorMessage(error)}`);
       }
+      if (providerProblem) lines.push(providerProblem);
 
       for (const role of ROLES) {
         const explicit = settings.getModelRole(role);
@@ -140,6 +168,7 @@ export default function frontierRoles(pi: ExtensionAPI): void {
         for (const row of scope.availableItems) {
           if (!roleInfo.accepts(row.model)) continue;
           pool.push(row.model);
+          if (provider !== undefined && row.provider !== provider) continue;
           if (chart?.points.length && (role !== "vision" || sendsImageInputOnWire(row.model))) {
             selectors.add(row.selector);
           }
@@ -148,7 +177,7 @@ export default function frontierRoles(pi: ExtensionAPI): void {
         const native = resolveRoleChain(role, settings, pool)[0];
         lines.push(`  Native effective model: ${native ? formatModelStringWithRouting(native.model) : "(unresolved)"}`);
         if (!chart) {
-          lines.push("  Proposed route: (none) — model frontier chart unavailable.");
+          lines.push(providerProblem ? "  Proposed route: (none)" : "  Proposed route: (none) — model frontier chart unavailable.");
           continue;
         }
 

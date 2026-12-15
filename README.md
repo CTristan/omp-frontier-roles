@@ -42,6 +42,8 @@ omp --extension ./src/index.ts
 
 In the OMP session, run `/frontier-roles preview` to see all 11 chat roles. The command shows the explicit setting, the model resolved by OMP's role resolver, and the proposed route for each role. It explains the choice or why no route qualifies. Individual features can apply additional fallbacks at runtime. The preview does not assign roles, change settings, or check quota.
 
+To compare proposals from one provider, run `/frontier-roles preview openai`, replacing `openai` with the exact, case-sensitive OMP provider ID. Only that provider's available routes contribute to the chart metrics and proposals. If none qualify, the preview does not propose a route from another provider. Explicit settings and native effective models still reflect the current session.
+
 The policy filters routes for role eligibility before computing each price–intelligence frontier. For `@vision` proposals, the route must also be able to send image input. This extra check does not change the native role resolution shown in the preview. Exact frontier ties stay in the results.
 
 Without a price ceiling, `@smol` proposes the lower middle, and `@default` and `@task` propose the upper middle on their own eligible frontiers. The preview merges price steps whose intelligence gain per extra dollar stays flat or rises, then takes the first two interior points where that gain drops by at least half. One clear break serves as both bands. With no clear break or fewer than three distinct qualifying points, the preview explains why and uses the ordinary ranking.
@@ -99,4 +101,4 @@ npm run check
 npm test
 ```
 
-`npm run check` checks the syntax of both TypeScript source files. `npm test` runs the frontier unit tests with Node's native TypeScript stripping.
+`npm run check` checks the syntax of both TypeScript source files. `npm test` runs the frontier policy and preview command tests with Node's native TypeScript stripping.
