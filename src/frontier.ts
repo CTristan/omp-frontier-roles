@@ -42,7 +42,7 @@ export function readPreviewPolicy(env: Readonly<Record<string, string | undefine
   return smolMinIntelligence === undefined ? { maxPrice } : { maxPrice, smolMinIntelligence };
 }
 
-/** Filter routes first, then keep chart points not beaten on cost or intelligence without a trade-off. */
+/** Keep usable chart points not beaten on cost or intelligence by another route-eligible point. */
 export function eligibleFrontier(
   points: readonly FrontierPoint[],
   routesByPoint: ReadonlyMap<string, readonly string[]>,
@@ -50,6 +50,7 @@ export function eligibleFrontier(
 ): readonly FrontierCandidate[] {
   const eligible: FrontierCandidate[] = [];
   for (const point of points) {
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y) || point.x < 0) continue;
     const routes = routesByPoint.get(point.id)?.filter((selector) => accepts(selector));
     if (routes?.length) eligible.push({ point, routes });
   }
@@ -57,6 +58,58 @@ export function eligibleFrontier(
   return eligible.filter(({ point }) => !eligible.some(({ point: other }) =>
     other.x <= point.x && other.y >= point.y && (other.x < point.x || other.y > point.y),
   ));
+}
+
+type Break = { point: FrontierPoint; before: number; after: number };
+
+/** Compute the intelligence gained per extra USD/M between two points in price order. */
+function marginal(a: FrontierPoint, b: FrontierPoint): number {
+  return (b.y - a.y) / (b.x - a.x);
+}
+
+/** Find the first two halvings in marginal intelligence among points meeting the role's floor. */
+function middleBreaks(
+  candidates: readonly FrontierCandidate[],
+  floor: number | undefined,
+): { lower?: Break; upper?: Break; sparse: boolean } {
+  const points: FrontierPoint[] = [];
+  for (const { point } of candidates) {
+    if (floor === undefined || point.y >= floor) points.push(point);
+  }
+  points.sort((a, b) => a.x - b.x);
+
+  // Collapse duplicate coordinates only in this working array.
+  let distinct = 0;
+  for (const point of points) {
+    const previous = points[distinct - 1];
+    if (previous?.x === point.x && previous.y === point.y) continue;
+    points[distinct++] = point;
+  }
+  if (distinct < 3) return { sparse: true };
+
+  // Reuse the front of the array as the concave chain's stack, merging flat or rising gains.
+  let length = 0;
+  for (let i = 0; i < distinct; i++) {
+    const point = points[i]!;
+    while (length >= 2 && marginal(points[length - 1]!, point) >= marginal(points[length - 2]!, points[length - 1]!)) {
+      length--;
+    }
+    points[length++] = point;
+  }
+
+  let lower: Break | undefined;
+  let before = marginal(points[0]!, points[1]!);
+  for (let i = 1; i < length - 1; i++) {
+    const point = points[i]!;
+    const after = marginal(point, points[i + 1]!);
+    if (before > 0 && after > 0 && Number.isFinite(before) && Number.isFinite(after) && after <= before / 2) {
+      const next = { point, before, after };
+      if (lower) return { lower, upper: next, sparse: false };
+      lower = next;
+    }
+    before = after;
+  }
+  return lower ? { lower, sparse: false } : { sparse: false };
 }
 
 const throughputFirst = ["highest throughput", "lowest blended list price", "highest intelligence"] as const;
@@ -122,21 +175,33 @@ function explainPick(criteria: readonly Criterion[], best: RankedRoute, alternat
         return `Higher intelligence than ${alternative.route} (${point.y} vs ${other.y}).`;
     }
   }
-  return `Chart metrics tied with ${alternative.route}; selector ${best.route} comes first in lexical order.`;
+  if (best.route !== alternative.route) {
+    return `Chart metrics tied with ${alternative.route}; selector ${best.route} comes first in lexical order.`;
+  }
+  if (point.id !== other.id) {
+    return `Chart metrics and selector tied; point ID ${point.id} comes first in lexical order.`;
+  }
+  return "Chart metrics, selector and point ID tied.";
 }
 
 export type FrontierChoice = ({ kind: "pick"; reason: string } & RankedRoute)
   | { kind: "empty"; reason: string };
 
-/** Choose from the role-eligible Pareto frontier using inclusive limits and stable route ties. */
+/** Choose from the role-eligible frontier using inclusive limits, automatic bands and stable route ties. */
 export function chooseFrontierRoute(
   role: Role,
   candidates: readonly FrontierCandidate[],
   policy: PreviewPolicy,
 ): FrontierChoice {
-  if (candidates.length === 0) return { kind: "empty", reason: "No chart points have an eligible route." };
+  if (candidates.length === 0) {
+    return { kind: "empty", reason: "No chart points with price and intelligence have an eligible route." };
+  }
   const ceiling = policy.maxPrice[role];
   const floor = role === "smol" ? policy.smolMinIntelligence : undefined;
+  const middle = ceiling === undefined && (role === "smol" || role === "default" || role === "task")
+    ? middleBreaks(candidates, floor)
+    : undefined;
+  const selected = role === "smol" ? middle?.lower : middle?.upper ?? middle?.lower;
   const criteria = priority[role];
   let withinCeiling = false;
   let best: RankedRoute | undefined;
@@ -146,6 +211,7 @@ export function chooseFrontierRoute(
     if (ceiling !== undefined && point.x > ceiling) continue;
     withinCeiling = true;
     if (floor !== undefined && point.y < floor) continue;
+    if (selected && (point.x !== selected.point.x || point.y !== selected.point.y)) continue;
     for (const route of routes) {
       if (!best || outranks(criteria, point, route, best)) {
         alternative = best;
@@ -164,7 +230,24 @@ export function chooseFrontierRoute(
     return { kind: "empty", reason: `${scope} meets the intelligence floor (${floor}).` };
   }
 
-  let reason = explainPick(criteria, best, alternative);
+  let reason: string;
+  if (selected) {
+    const band = middle?.upper
+      ? role === "smol" ? "Lower middle" : "Upper middle"
+      : "Shared middle (one clear break)";
+    const { point, before, after } = selected;
+    reason = `${band} at ${point.x} USD/M: intelligence gained per extra USD/M falls from `
+      + `${before.toPrecision(4)} to ${after.toPrecision(4)} (at least half).`;
+    if (alternative) reason += ` ${explainPick(criteria, best, alternative)}`;
+  } else {
+    reason = explainPick(criteria, best, alternative);
+    if (middle) {
+      const fallback = middle.sparse
+        ? "Fewer than three distinct qualifying points"
+        : "No clear break (gain per extra dollar never halves)";
+      reason = `${fallback}; using the usual role ranking. ${reason}`;
+    }
+  }
   if (ceiling !== undefined) reason += ` Blended list price ceiling: ${ceiling} USD/M.`;
   if (floor !== undefined) reason += ` Intelligence floor: ${floor}.`;
   return { kind: "pick", ...best, reason };
